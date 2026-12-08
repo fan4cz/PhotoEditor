@@ -65,10 +65,10 @@ spec:
             periodSeconds: 20
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: 50m
+              memory: 64Mi
             limits:
-              memory: 512Mi
+              memory: 256Mi
       volumes:
         - name: config
           configMap:
@@ -87,6 +87,133 @@ spec:
       port: 9090
       targetPort: http
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: elasticsearch
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: elasticsearch
+  template:
+    metadata:
+      labels:
+        app: elasticsearch
+    spec:
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+          env:
+            - name: discovery.type
+              value: single-node
+            - name: xpack.security.enabled
+              value: "false"
+            - name: ES_JAVA_OPTS
+              value: "-Xms256m -Xmx256m"
+          args:
+            - "-E"
+            - node.store.allow_mmap=false
+          ports:
+            - name: http
+              containerPort: 9200
+          startupProbe:
+            httpGet:
+              path: /_cluster/health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /_cluster/health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /_cluster/health
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: elasticsearch
+spec:
+  type: ClusterIP
+  selector:
+    app: elasticsearch
+  ports:
+    - name: http
+      port: 9200
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: jaeger
+  template:
+    metadata:
+      labels:
+        app: jaeger
+    spec:
+      containers:
+        - name: jaeger
+          image: jaegertracing/jaeger:2.3.0
+          args:
+            - --set=receivers.otlp.protocols.http.endpoint=0.0.0.0:4318
+            - --set=receivers.otlp.protocols.grpc.endpoint=0.0.0.0:4317
+          ports:
+            - name: ui
+              containerPort: 16686
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: otlp-http
+              containerPort: 4318
+          readinessProbe:
+            httpGet:
+              path: /
+              port: ui
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+spec:
+  type: ClusterIP
+  selector:
+    app: jaeger
+  ports:
+    - name: ui
+      port: 16686
+      targetPort: ui
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -102,6 +229,32 @@ data:
         url: http://prometheus:9090
         isDefault: true
         editable: false
+      - name: Elasticsearch
+        uid: elasticsearch
+        type: elasticsearch
+        access: proxy
+        url: http://elasticsearch:9200
+        editable: false
+        jsonData:
+          index: logs-pixelqueue-local
+          timeField: "@timestamp"
+          esVersion: 8.17.0
+          logMessageField: message
+          logLevelField: log.level
+      - name: Jaeger
+        uid: jaeger
+        type: jaeger
+        access: proxy
+        url: http://jaeger:16686
+        editable: false
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: elasticsearch
+            filterByTraceID: true
+            filterBySpanID: false
+            tags:
+              - key: service.name
+                value: service.name
   dashboards.yaml: |
     apiVersion: 1
     providers:
@@ -113,28 +266,239 @@ data:
         editable: false
         options:
           path: /var/lib/grafana/dashboards
-  pixelqueue-metrics.json: |
+  pixelqueue-overview.json: |
     {
-      "annotations": {"list": []},
+      "annotations": {
+        "list": []
+      },
       "editable": false,
       "panels": [
         {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
-          "gridPos": {"h": 10, "w": 24, "x": 0, "y": 0},
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "color": {
+                "mode": "palette-classic"
+              },
+              "unit": "reqps"
+            },
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 0
+          },
           "id": 1,
-          "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single", "sort": "none"}},
-          "targets": [{"expr": "sum by (job) (rate(http_requests_received_total[5m]))", "legendFormat": "{{job}}", "refId": "A"}],
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "single"
+            }
+          },
+          "targets": [
+            {
+              "expr": "sum by (job) (rate(http_requests_received_total[5m]))",
+              "legendFormat": "{{job}}",
+              "refId": "A"
+            }
+          ],
           "title": "HTTP requests per second",
-          "type": "timeseries"
+          "type": "timeseries",
+          "description": "Requests per second, grouped by service. Send a request to WebAPI or Worker to see the rate change."
+        },
+        {
+          "datasource": {
+            "type": "jaeger",
+            "uid": "jaeger"
+          },
+          "description": "Recent traces for webapi. Click a trace ID in the table to open its full span timeline in Jaeger.",
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 8,
+            "x": 0,
+            "y": 14
+          },
+          "id": 8,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "queryType": "search",
+              "service": "webapi",
+              "operation": "",
+              "tags": "",
+              "minDuration": "",
+              "maxDuration": "",
+              "limit": 10
+            }
+          ],
+          "title": "Recent traces — webapi",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "jaeger",
+            "uid": "jaeger"
+          },
+          "description": "Recent traces for worker. Click a trace ID in the table to open its full span timeline in Jaeger.",
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 8,
+            "x": 8,
+            "y": 14
+          },
+          "id": 9,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "queryType": "search",
+              "service": "worker",
+              "operation": "",
+              "tags": "",
+              "minDuration": "",
+              "maxDuration": "",
+              "limit": 10
+            }
+          ],
+          "title": "Recent traces — worker",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "jaeger",
+            "uid": "jaeger"
+          },
+          "description": "Recent traces for signalr. Click a trace ID in the table to open its full span timeline in Jaeger.",
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "gridPos": {
+            "h": 9,
+            "w": 8,
+            "x": 16,
+            "y": 14
+          },
+          "id": 10,
+          "options": {
+            "showHeader": true,
+            "cellHeight": "sm",
+            "footer": {
+              "show": false
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "queryType": "search",
+              "service": "signalr",
+              "operation": "",
+              "tags": "",
+              "minDuration": "",
+              "maxDuration": "",
+              "limit": 10
+            }
+          ],
+          "title": "Recent traces — signalr",
+          "type": "table"
+        },
+        {
+          "datasource": {
+            "type": "elasticsearch",
+            "uid": "elasticsearch"
+          },
+          "gridPos": {
+            "h": 12,
+            "w": 24,
+            "x": 0,
+            "y": 23
+          },
+          "id": 4,
+          "options": {
+            "dedupStrategy": "none",
+            "enableLogDetails": true,
+            "prettifyLogMessage": true,
+            "showCommonLabels": false,
+            "showLabels": true,
+            "showTime": true,
+            "sortOrder": "Descending",
+            "wrapLogMessage": true
+          },
+          "targets": [
+            {
+              "alias": "",
+              "bucketAggs": [
+                {
+                  "field": "@timestamp",
+                  "id": "2",
+                  "settings": {
+                    "interval": "auto"
+                  },
+                  "type": "date_histogram"
+                }
+              ],
+              "format": "table",
+              "luceneQueryType": "Logs",
+              "metrics": [
+                {
+                  "id": "1",
+                  "type": "logs"
+                }
+              ],
+              "query": "*",
+              "queryType": "lucene",
+              "refId": "A",
+              "timeField": "@timestamp"
+            }
+          ],
+          "title": "Recent service logs (Elasticsearch)",
+          "type": "logs",
+          "description": "Application logs from Elasticsearch. The time range above filters which log records are shown."
         }
       ],
       "refresh": "10s",
       "schemaVersion": 39,
-      "time": {"from": "now-15m", "to": "now"},
-      "title": "PixelQueue — metrics",
+      "tags": [
+        "pixelqueue",
+        "telemetry"
+      ],
+      "time": {
+        "from": "now-15m",
+        "to": "now"
+      },
+      "timezone": "browser",
+      "title": "PixelQueue — overview",
       "uid": "pixelqueue-metrics",
-      "version": 1
+      "version": 3
     }
 ---
 apiVersion: apps/v1
@@ -177,8 +541,8 @@ spec:
               subPath: dashboards.yaml
               readOnly: true
             - name: config
-              mountPath: /var/lib/grafana/dashboards/pixelqueue-metrics.json
-              subPath: pixelqueue-metrics.json
+              mountPath: /var/lib/grafana/dashboards/pixelqueue-overview.json
+              subPath: pixelqueue-overview.json
               readOnly: true
           readinessProbe:
             httpGet:
@@ -188,10 +552,10 @@ spec:
             periodSeconds: 10
           resources:
             requests:
-              cpu: 100m
-              memory: 128Mi
+              cpu: 50m
+              memory: 64Mi
             limits:
-              memory: 512Mi
+              memory: 256Mi
       volumes:
         - name: config
           configMap:

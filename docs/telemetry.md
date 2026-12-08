@@ -53,7 +53,7 @@ Prometheus опрашивает контейнерные адреса `webapi:80
 
 ## Мониторинг в Kubernetes
 
-Манифест `Deploy/observability.yaml` разворачивает Prometheus и Grafana внутри кластера. Prometheus опрашивает сервисы `webapi`, `worker` и `signalr` по `/metrics`; Grafana автоматически загружает источник Prometheus и дашборд **PixelQueue — metrics**. Эти сервисы используют `ClusterIP`, поэтому они не публикуются в интернет.
+Манифест `Deploy/observability.yaml` разворачивает Prometheus, Elasticsearch, Jaeger и Grafana внутри кластера. Prometheus опрашивает сервисы `webapi`, `worker` и `signalr` по `/metrics`; приложения отправляют логи в Elasticsearch и трассы в Jaeger. Grafana автоматически загружает все три источника и дашборд **PixelQueue — overview** с метриками, логами и трассами. Сервисы телеметрии используют `ClusterIP`, поэтому не публикуются в интернет. Elasticsearch запрашивает 512 MiB памяти и ограничен 768 MiB (heap JVM — 256 MiB), Jaeger ограничен 256 MiB; перед установкой проверь свободную память узла. Хранилища Prometheus, Elasticsearch и Jaeger в этих учебных манифестах временные: без PVC их данные теряются при пересоздании pod.
 
 Перед применением манифеста создай пароль Grafana в Kubernetes Secret, не добавляя его в репозиторий:
 
@@ -64,9 +64,19 @@ printf '\n'
 kubectl create secret generic pixelqueue-grafana-secrets \
   --from-literal=admin-password="$GRAFANA_PASS"
 unset GRAFANA_PASS
-kubectl apply -f Deploy/observability.yaml
+kubectl apply -f Deploy/configmap.yaml -f Deploy/observability.yaml
 kubectl rollout status deployment/prometheus
+kubectl rollout status deployment/elasticsearch
+kubectl rollout status deployment/jaeger
 kubectl rollout status deployment/grafana
+kubectl rollout restart deployment/grafana
+kubectl rollout status deployment/grafana
+kubectl rollout restart deployment/webapi
+kubectl rollout status deployment/webapi
+kubectl rollout restart deployment/worker
+kubectl rollout status deployment/worker
+kubectl rollout restart deployment/signalr
+kubectl rollout status deployment/signalr
 ```
 
 Пользователь `admin` задаётся манифестом. Для доступа из компьютера, подключённого к кластеру, используй port-forward:
@@ -75,7 +85,7 @@ kubectl rollout status deployment/grafana
 kubectl port-forward service/grafana 3001:3000
 ```
 
-Затем открой `http://localhost:3001` и выбери **Dashboards → PixelQueue → PixelQueue — metrics**. Порт `3001` выбран, чтобы не конфликтовать с Grafana из Docker Compose на `3000`. Для удалённого доступа к Grafana администратору кластера нужно предоставить защищённый доступ; Prometheus и Grafana не следует открывать наружу напрямую.
+Затем открой `http://localhost:3001` и выбери **Dashboards → PixelQueue → PixelQueue — overview**. Порт `3001` выбран, чтобы не конфликтовать с Grafana из Docker Compose на `3000`. Для удалённого доступа к Grafana администратору кластера нужно предоставить защищённый доступ; Prometheus и Grafana не следует открывать наружу напрямую.
 
 ## Проверка состояния
 
