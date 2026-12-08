@@ -333,11 +333,17 @@ jobs:
             --dry-run=client -o yaml | sudo k3s kubectl apply -f -
 
           sudo k3s kubectl apply -f ~/pixelqueue/Deploy/
-          sudo k3s kubectl rollout restart deployment webapi worker signalr
-          sudo k3s kubectl rollout status deployment/webapi --timeout=180s
-          sudo k3s kubectl rollout status deployment/worker --timeout=180s
-          sudo k3s kubectl rollout status deployment/signalr --timeout=180s
           sudo k3s kubectl rollout status deployment/prometheus --timeout=180s
+          sudo k3s kubectl rollout status deployment/elasticsearch --timeout=300s
+          sudo k3s kubectl rollout status deployment/jaeger --timeout=180s
           sudo k3s kubectl rollout status deployment/grafana --timeout=180s
+          sudo k3s kubectl rollout restart deployment/grafana
+          sudo k3s kubectl rollout status deployment/grafana --timeout=180s
+          sudo k3s kubectl rollout restart deployment/webapi
+          sudo k3s kubectl rollout status deployment/webapi --timeout=180s
+          sudo k3s kubectl rollout restart deployment/worker
+          sudo k3s kubectl rollout status deployment/worker --timeout=180s
+          sudo k3s kubectl rollout restart deployment/signalr
+          sudo k3s kubectl rollout status deployment/signalr --timeout=180s
           sudo k3s kubectl get pods -o wide
           REMOTE_EOF
